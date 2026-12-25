@@ -14,6 +14,8 @@ import wx
 from logHandler import log
 from utils import mmdevice
 
+from . import updater
+
 DEFAULT_OUTPUT_DEVICE = nvwave.WavePlayer.DEFAULT_DEVICE_KEY
 
 confspec = {
@@ -371,6 +373,22 @@ class SoundClockSettingsPanel(gui.SettingsPanel):
         )
         self.playChimeCheckbox.SetValue(config.conf["soundClock"]["playChime"])
 
+        self.autoCheckUpdatesCheckbox = sHelper.addItem(
+            wx.CheckBox(
+                self,
+                label="Automatically check for updates when NVDA starts",
+            )
+        )
+        self.autoCheckUpdatesCheckbox.SetValue(updater.isAutoCheckEnabled())
+
+        self.checkForUpdatesButton = sHelper.addItem(
+            wx.Button(self, label="Check for updates &now")
+        )
+        self.checkForUpdatesButton.Bind(wx.EVT_BUTTON, self.onCheckForUpdates)
+
+    def onCheckForUpdates(self, evt):
+        updater.checkForUpdates(manual=True)
+
     def onSave(self):
         config.conf["soundClock"]["interval"] = self.intervalValues[
             self.intervalList.GetSelection()
@@ -391,6 +409,7 @@ class SoundClockSettingsPanel(gui.SettingsPanel):
 
         config.conf["soundClock"]["playVoice"] = self.playVoiceCheckbox.GetValue()
         config.conf["soundClock"]["playChime"] = self.playChimeCheckbox.GetValue()
+        updater.setAutoCheckEnabled(self.autoCheckUpdatesCheckbox.GetValue())
 
         selected_device_id = self.audioDeviceIds[
             self.audioDeviceList.GetSelection()
@@ -420,9 +439,12 @@ class GlobalPlugin(globalPluginHandler.GlobalPlugin):
         self.timer = wx.Timer()
         self.timer.Bind(wx.EVT_TIMER, self.onTimer)
         self.timer.Start(5000)
+        self.updateCheckTimer = updater.scheduleStartupCheck()
 
     def terminate(self):
         self.timer.Stop()
+        if self.updateCheckTimer is not None:
+            self.updateCheckTimer.Stop()
         self.worker.terminate()
         SoundClockSettingsPanel.worker = None
         try:
@@ -498,6 +520,13 @@ class GlobalPlugin(globalPluginHandler.GlobalPlugin):
     def script_announceTime(self, gesture):
         self.worker.stop_playback()
         self.announceTime()
+
+    @scriptHandler.script(
+        description="Checks for SoundClock add-on updates.",
+        category="Sound Clock",
+    )
+    def script_checkForUpdates(self, gesture):
+        updater.checkForUpdates(manual=True)
 
     @scriptHandler.script(
         description="Opens the Sound Clock settings panel.",
