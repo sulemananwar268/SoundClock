@@ -2,7 +2,7 @@
 
 SoundClock is a lightweight NVDA add-on that announces the current time using natural human voice recordings instead of text-to-speech. It works quietly in the background and tells you the time automatically, or whenever you ask for it.
 
-- **Author:** [Suleman Anwar](https://blindhelp.net/user/32326/track)
+- **Author:** [Suleman Anwar](https://github.com/sulemananwar268)
 - **Download:** [Latest release](https://github.com/sulemananwar268/SoundClock/releases/latest)
 - **Compatibility:** NVDA 2021.1 and later, last tested with 2026.3.3
 - **License:** [GNU GPL v3](LICENSE)
@@ -57,6 +57,6 @@ See the [releases page](https://github.com/sulemananwar268/SoundClock/releases) 
 
 ## Credits
 
-Created by [Suleman Anwar](https://blindhelp.net/user/32326/track).
+Created by [Suleman Anwar](https://github.com/sulemananwar268).
 
 For feedback and suggestions, [contact us](mailto:suleman@arslananwar.com).
