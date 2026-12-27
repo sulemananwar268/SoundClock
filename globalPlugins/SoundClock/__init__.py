@@ -49,6 +49,31 @@ def get_output_devices():
     return devices
 
 
+# Voices that were renamed, so that saved settings keep working.
+RENAMED_VOICES = {"Bixbi": "Lisa"}
+
+
+def get_available_voices(sounds_dir):
+    voices_dir = os.path.join(sounds_dir, "voices")
+    if not os.path.isdir(voices_dir):
+        return []
+    return sorted(
+        directory
+        for directory in os.listdir(voices_dir)
+        if os.path.isdir(os.path.join(voices_dir, directory))
+    )
+
+
+def resolve_voice(saved_voice, available_voices):
+    """Return the voice to use when the saved one may no longer exist."""
+    if saved_voice in available_voices or not available_voices:
+        return saved_voice
+    voice = RENAMED_VOICES.get(saved_voice)
+    if voice in available_voices:
+        return voice
+    return "default" if "default" in available_voices else available_voices[0]
+
+
 # Samples quieter than this (out of 32767) count as silence at the edges of a WAV.
 SILENCE_THRESHOLD = 200
 # How much of the silent edges to keep, so words neither clip nor run together.
@@ -304,23 +329,12 @@ class SoundClockSettingsPanel(gui.SettingsPanel):
 
         base_dir = os.path.dirname(__file__)
         sounds_dir = os.path.join(base_dir, "sounds")
-        voices_dir = os.path.join(sounds_dir, "voices")
         chimes_dir = os.path.join(sounds_dir, "chimes")
 
-        self.voiceChoices = []
-        if os.path.isdir(voices_dir):
-            self.voiceChoices = [
-                directory
-                for directory in os.listdir(voices_dir)
-                if os.path.isdir(os.path.join(voices_dir, directory))
-            ]
-        self.voiceChoices.sort()
-
-        current_voice = config.conf["soundClock"]["voice"]
-        if current_voice not in self.voiceChoices and self.voiceChoices:
-            current_voice = (
-                "default" if "default" in self.voiceChoices else self.voiceChoices[0]
-            )
+        self.voiceChoices = get_available_voices(sounds_dir)
+        current_voice = resolve_voice(
+            config.conf["soundClock"]["voice"], self.voiceChoices
+        )
 
         self.voiceList = sHelper.addLabeledControl(
             "Voice:",
@@ -483,7 +497,10 @@ class GlobalPlugin(globalPluginHandler.GlobalPlugin):
     def get_wav_sequence(self):
         now = datetime.datetime.now()
         time_format = config.conf["soundClock"]["timeFormat"]
-        voice = config.conf["soundClock"]["voice"]
+        voice = resolve_voice(
+            config.conf["soundClock"]["voice"],
+            get_available_voices(self.soundsDir),
+        )
         chime = config.conf["soundClock"]["chime"]
         play_chime = config.conf["soundClock"]["playChime"]
         play_voice = config.conf["soundClock"]["playVoice"]
