@@ -1,3 +1,4 @@
+import array
 import contextlib
 import datetime
 import os
@@ -48,7 +49,48 @@ def get_output_devices():
     return devices
 
 
+# Samples quieter than this (out of 32767) count as silence at the edges of a WAV.
+SILENCE_THRESHOLD = 200
+# How much of the silent edges to keep, so words neither clip nor run together.
+LEADING_PAD_MS = 10
+TRAILING_PAD_MS = 40
+# Audio is fed in short chunks so that an interrupted announcement ends at once.
+CHUNK_MS = 100
+
+
+def trim_silence(data, channels, sample_rate, sample_width):
+    """Return PCM data without the silence at its start and end."""
+    if sample_width < 2:
+        return data
+
+    # Silence is measured on the top 16 bits of each little-endian sample.
+    usable = len(data) - len(data) % (sample_width * channels)
+    top = bytearray(usable // sample_width * 2)
+    top[0::2] = data[sample_width - 2:usable:sample_width]
+    top[1::2] = data[sample_width - 1:usable:sample_width]
+    samples = array.array("h", bytes(top))
+
+    block = max(1, sample_rate // 200) * channels
+
+    def is_loud(start):
+        part = samples[start:start + block]
+        return max(part) > SILENCE_THRESHOLD or min(part) < -SILENCE_THRESHOLD
+
+    starts = range(0, len(samples), block)
+    first = next((start for start in starts if is_loud(start)), None)
+    if first is None:
+        return b""
+    last = next(start for start in reversed(starts) if is_loud(start))
+
+    begin = first // channels - sample_rate * LEADING_PAD_MS // 1000
+    end = (last + block) // channels + sample_rate * TRAILING_PAD_MS // 1000
+    frame_size = sample_width * channels
+    return data[max(0, begin) * frame_size:min(usable, end * frame_size)]
+
+
 class SoundWorker(threading.Thread):
+    """Plays one announcement at a time; a new one replaces the current one."""
+
     def __init__(self, sounds_dir):
         super().__init__(name="SoundClockAudio", daemon=True)
         self.sounds_dir = sounds_dir
@@ -56,19 +98,24 @@ class SoundWorker(threading.Thread):
         self._state_lock = threading.RLock()
         self._generation = 0
         self._current_player = None
+        # Only the worker thread uses these. Opening an audio stream is slow, so
+        # one player per WAV format stays open between files and announcements.
+        self._players = {}
+        self._players_device = None
+        self._clips = {}
         self.start()
 
     def play(self, sequence):
+        """Interrupt whatever is playing and play this list of files."""
+        self.stop_playback()
         if not sequence:
             return
+        output_device = config.conf["soundClock"].get(
+            "outputDevice",
+            DEFAULT_OUTPUT_DEVICE,
+        )
         with self._state_lock:
-            generation = self._generation
-            output_device = config.conf["soundClock"].get(
-                "outputDevice",
-                DEFAULT_OUTPUT_DEVICE,
-            )
-            for filename in sequence:
-                self.queue.put((generation, filename, output_device))
+            self.queue.put((self._generation, list(sequence), output_device))
 
     def stop_playback(self):
         with self._state_lock:
@@ -81,14 +128,6 @@ class SoundWorker(threading.Thread):
             except Exception:
                 log.exception("SoundClock: Error stopping the active audio stream")
 
-        while True:
-            try:
-                self.queue.get_nowait()
-            except queue.Empty:
-                break
-            else:
-                self.queue.task_done()
-
     def terminate(self):
         self.stop_playback()
         self.queue.put(None)
@@ -99,143 +138,120 @@ class SoundWorker(threading.Thread):
         with self._state_lock:
             return generation == self._generation
 
-    def _resolve_output_device(self, requested_id):
-        if requested_id == DEFAULT_OUTPUT_DEVICE:
-            return DEFAULT_OUTPUT_DEVICE
-
+    def _load_clip(self, filename):
+        """Return (format, audio data) for a WAV file, or None if unusable."""
+        full_path = os.path.join(self.sounds_dir, filename)
         try:
-            available_ids = {
-                device.id for device in mmdevice.getOutputDevices()
-            }
-        except Exception:
-            log.exception("SoundClock: Could not check whether the selected device is available")
-            available_ids = set()
+            modified = os.path.getmtime(full_path)
+        except OSError:
+            log.debug("SoundClock: File not found, skipping: %s", full_path)
+            return None
 
-        if requested_id in available_ids:
-            return requested_id
+        cached = self._clips.get(full_path)
+        if cached is not None and cached[0] == modified:
+            return cached[1]
 
-        log.warning(
-            "SoundClock: Selected output device %r is unavailable; "
-            "using System Default for this playback. The saved preference is retained.",
-            requested_id,
-        )
-        return DEFAULT_OUTPUT_DEVICE
-
-    def _play_file(self, full_path, requested_device, generation):
-        player = None
         try:
             with contextlib.closing(wave.open(full_path, "rb")) as wav_file:
-                if wav_file.getcomptype() != "NONE":
-                    log.error(
-                        "SoundClock: Unsupported WAV compression in %s",
-                        full_path,
-                    )
-                    return
-
                 channels = wav_file.getnchannels()
                 sample_rate = wav_file.getframerate()
-                bits_per_sample = wav_file.getsampwidth() * 8
-                audio_data = wav_file.readframes(wav_file.getnframes())
+                sample_width = wav_file.getsampwidth()
+                data = wav_file.readframes(wav_file.getnframes())
+            data = trim_silence(data, channels, sample_rate, sample_width)
+        except Exception:
+            log.exception("SoundClock: Could not read WAV file %s", full_path)
+            return None
 
-            if not audio_data or not self._is_current(generation):
+        clip = ((channels, sample_rate, sample_width * 8), data)
+        self._clips[full_path] = (modified, clip)
+        return clip
+
+    def _get_player(self, audio_format, output_device):
+        if output_device != self._players_device:
+            self._players.clear()
+            self._players_device = output_device
+
+        player = self._players.get(audio_format)
+        if player is None:
+            channels, sample_rate, bits_per_sample = audio_format
+            # If the selected device is missing, WavePlayer uses the default
+            # device, and returns to the selected one when it is available again.
+            player = nvwave.WavePlayer(
+                channels=channels,
+                samplesPerSec=sample_rate,
+                bitsPerSample=bits_per_sample,
+                outputDevice=output_device,
+                wantDucking=False,
+                purpose=nvwave.AudioPurpose.SOUNDS,
+            )
+            self._players[audio_format] = player
+        return player
+
+    def _play_segment(self, audio_format, data, output_device, generation):
+        """Play data that shares one format. Blocks until finished or stopped."""
+        player = self._get_player(audio_format, output_device)
+        with self._state_lock:
+            if generation != self._generation:
                 return
+            self._current_player = player
 
-            output_device = self._resolve_output_device(requested_device)
-            try:
-                player = nvwave.WavePlayer(
-                    channels=channels,
-                    samplesPerSec=sample_rate,
-                    bitsPerSample=bits_per_sample,
-                    outputDevice=output_device,
-                    wantDucking=False,
-                    purpose=nvwave.AudioPurpose.SOUNDS,
-                )
-            except OSError:
-                if output_device == DEFAULT_OUTPUT_DEVICE:
-                    raise
-                log.exception(
-                    "SoundClock: Could not open selected endpoint %r; "
-                    "retrying this WAV through System Default",
-                    output_device,
-                )
-                player = nvwave.WavePlayer(
-                    channels=channels,
-                    samplesPerSec=sample_rate,
-                    bitsPerSample=bits_per_sample,
-                    outputDevice=DEFAULT_OUTPUT_DEVICE,
-                    wantDucking=False,
-                    purpose=nvwave.AudioPurpose.SOUNDS,
-                )
-
-            if (
-                output_device != DEFAULT_OUTPUT_DEVICE
-                and output_device not in {
-                    device.id for device in mmdevice.getOutputDevices()
-                }
-            ):
-                player.close()
-                player = None
-                log.warning(
-                    "SoundClock: Selected endpoint %r disappeared while opening; "
-                    "explicitly retrying through System Default",
-                    output_device,
-                )
-                player = nvwave.WavePlayer(
-                    channels=channels,
-                    samplesPerSec=sample_rate,
-                    bitsPerSample=bits_per_sample,
-                    outputDevice=DEFAULT_OUTPUT_DEVICE,
-                    wantDucking=False,
-                    purpose=nvwave.AudioPurpose.SOUNDS,
-                )
-
-            with self._state_lock:
-                if generation != self._generation:
-                    return
-                self._current_player = player
-
-            if not self._is_current(generation):
-                player.stop()
-                return
-
-            player.feed(audio_data)
+        try:
+            channels, sample_rate, bits_per_sample = audio_format
+            chunk_size = (
+                max(1, sample_rate * CHUNK_MS // 1000)
+                * channels
+                * (bits_per_sample // 8)
+            )
+            for start in range(0, len(data), chunk_size):
+                if not self._is_current(generation):
+                    break
+                player.feed(data[start:start + chunk_size])
             if self._is_current(generation):
                 player.idle()
-
-        except Exception:
-            log.exception("SoundClock: Error playing WAV file %s", full_path)
         finally:
-            if player is not None:
-                try:
-                    player.close()
-                except Exception:
-                    log.exception("SoundClock: Error closing audio stream")
+            # Always needed: a stop request that arrives just before feed() does
+            # not cancel that chunk. The stream stays open for the next use.
+            player.stop()
             with self._state_lock:
-                if self._current_player is player:
-                    self._current_player = None
+                self._current_player = None
+
+    def _play_sequence(self, sequence, output_device, generation):
+        # Neighbouring files in the same format are joined, so they play as one
+        # continuous stream with no gap between the words.
+        segments = []
+        for filename in sequence:
+            clip = self._load_clip(filename)
+            if clip is None or not clip[1]:
+                continue
+            audio_format, data = clip
+            if segments and segments[-1][0] == audio_format:
+                segments[-1][1].append(data)
+            else:
+                segments.append((audio_format, [data]))
+
+        for audio_format, parts in segments:
+            if not self._is_current(generation):
+                return
+            self._play_segment(
+                audio_format, b"".join(parts), output_device, generation
+            )
 
     def run(self):
         while True:
             item = self.queue.get()
             if item is None:
-                self.queue.task_done()
                 break
 
-            generation, filename, output_device = item
+            generation, sequence, output_device = item
+            if not self._is_current(generation):
+                continue
             try:
-                if not self._is_current(generation):
-                    continue
-
-                full_path = os.path.join(self.sounds_dir, filename)
-                if not os.path.isfile(full_path):
-                    log.debug("SoundClock: File not found, skipping: %s", full_path)
-                    continue
-
-                self._play_file(full_path, output_device, generation)
+                self._play_sequence(sequence, output_device, generation)
             except Exception:
-                log.exception("SoundClock: Unexpected playback worker error")
-            finally:
-                self.queue.task_done()
+                log.exception("SoundClock: Error playing the announcement")
+                # Start from freshly opened streams next time.
+                self._players.clear()
+        self._players.clear()
 
 
 class SoundClockSettingsPanel(gui.SettingsPanel):
@@ -518,7 +534,6 @@ class GlobalPlugin(globalPluginHandler.GlobalPlugin):
         category="Sound Clock",
     )
     def script_announceTime(self, gesture):
-        self.worker.stop_playback()
         self.announceTime()
 
     @scriptHandler.script(
