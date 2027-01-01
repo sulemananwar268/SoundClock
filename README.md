@@ -9,10 +9,10 @@ SoundClock is a lightweight NVDA add-on that announces the current time using na
 
 ## Features
 
-- **Natural human voices:** Hear the time in recorded human speech, with two voices to choose from.
+- **Natural human voices:** Hear the time in recorded human speech, with two voices to choose from: Arslan Anwar and Lisa. If the chosen voice is missing, another one is used instead of staying silent.
 - **Automatic announcements:** Hear the time every 5, 15 or 30 minutes, or every hour.
-- **On-demand announcements:** Press a shortcut to hear the time at any moment.
-- **Chimes:** Play a chime before the time. You can use the voice and the chime together, or only one of them.
+- **On-demand announcements:** Press a shortcut to hear the time at any moment. Pressing it again stops the current announcement and starts a new one.
+- **Chimes:** Play one of two chimes before the time. You can use the voice and the chime together, or only one of them.
 - **12-hour and 24-hour formats:** Choose how the time is announced.
 - **Audio output device:** Choose which device plays the announcements. If that device is unavailable, SoundClock uses the system default.
 - **Automatic updates:** Checks GitHub for a new version shortly after NVDA starts, and can download and install it for you.
@@ -50,6 +50,7 @@ You can change these in NVDA Menu > Preferences > Input gestures, under Sound Cl
 
 See the [releases page](https://github.com/sulemananwar268/SoundClock/releases) for downloads of every version.
 
+- **2.2:** Time announcements play faster, with less silence between the words. Pressing the shortcut again restarts the announcement. The Bixbi voice is now called Lisa. Update checks keep working when GitHub's hourly limit is reached.
 - **2.1:** Added automatic updates.
 - **2.0:** Added a choice of audio output device, and compatibility with NVDA 2026.3.
 - **1.1:** Fixed compatibility with NVDA 2026.1.
