@@ -4,7 +4,7 @@ SoundClock is a lightweight NVDA add-on that announces the current time using na
 
 - **Author:** [Suleman Anwar](https://github.com/sulemananwar268)
 - **Download:** [Latest release](https://github.com/sulemananwar268/SoundClock/releases/latest)
-- **Compatibility:** NVDA 2021.1 and later, last tested with 2026.3.3
+- **Compatibility:** NVDA 2025.1 and later, last tested with 2026.3.3
 - **License:** [GNU GPL v3](LICENSE)
 
 ## Features
